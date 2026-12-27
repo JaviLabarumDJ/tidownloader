@@ -9,10 +9,10 @@
   <br>
   Lossless FLAC, MP3 320, M4A, search, themes, multi-language, file manager.
   <br><br>
-  <a href="https://github.com/JaviLabarumDJ/tidownloader"><img src="https://img.shields.io/badge/version-0.1.0-00d4c5?style=flat-square" alt="version"></a>
+  <a href="https://github.com/JaviLabarumDJ/tidownloader"><img src="https://img.shields.io/badge/version-0.2.0-00d4c5?style=flat-square" alt="version"></a>
   <a href="https://github.com/JaviLabarumDJ/tidownloader/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="license"></a>
-  <a href="https://github.com/JaviLabarumDJ/tidownloader/releases/latest"><img src="https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square&logo=github&logoColor=white" alt="releases"></a>
-  <a href="https://github.com/JaviLabarumDJ/tidownloader/actions"><img src="https://img.shields.io/badge/tests-91%20passing-10b981?style=flat-square" alt="tests"></a>
+  <a href="https://github.com/JaviLabarumDJ/tidownloader/releases/latest"><img src="https://img.shields.io/badge/release-v0.2.0-10b981?style=flat-square&logo=github&logoColor=white" alt="releases"></a>
+  <a href="https://github.com/JaviLabarumDJ/tidownloader/actions"><img src="https://img.shields.io/badge/tests-92%20passing-10b981?style=flat-square" alt="tests"></a>
   <a href="https://github.com/JaviLabarumDJ/tidownloader"><img src="https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="python"></a>
 </p>
 
@@ -31,7 +31,10 @@
 ## ✨ Features
 
 - 🎵 **All the formats Tidal serves** — MP3 128/256/320, M4A (AAC 320), FLAC lossless
-- 🔍 **Built-in search** for tracks, albums, playlists, artists and videos
+- 📋 **Smart Tracklist File Importer** — drag & drop `.txt`, `.csv` or `.m3u` lists (no 200-line cap) with live best-match resolution, alternative picker & inline re-search
+- 🎛️ **SoundCloud Mashups & Verified Download Checker** — search DJ mashups/edits, verify live download links (SoundCloud Free Download, Dropbox, Google Drive, Hypeddit, PumpYourSound, ToneDen), preview audio inline & auto-import from your PC Downloads folder
+- 🔍 **Built-in Tidal search** for tracks, albums, playlists, artists and videos
+- 🎧 **Studio Audio Cockpit UI** — 1-click profiles (DJ Mode, Audiophile FLAC, Fast & Light), PC folder browser dialog, instant audio preview player dock & 5 themes
 - 📋 **Single quality selector** with smart fallback (HI_RES → LOSSLESS automatically)
 - 📁 **File manager** — browse, delete files and entire folders
 - 🎨 **5 themes** — 2 dark + 3 light variants, all with smooth transitions
@@ -89,9 +92,12 @@ The web UI lets you **pick a folder on your computer** using the browser's nativ
 No Python or Docker installation required:
 
 1. Download the executable for your OS from **[Releases](https://github.com/JaviLabarumDJ/tidownloader/releases/latest)**:
-   - 🪟 **Windows (x64)**: [`tidownloader-windows-x86_64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.1.0/tidownloader-windows-x86_64.zip)
-   - 🍏 **macOS (Apple Silicon M1/M2/M3/M4)**: [`tidownloader-macos-arm64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.1.0/tidownloader-macos-arm64.zip)
-   - 🐧 **Linux (x64)**: [`tidownloader-linux-x86_64.tar.gz`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.1.0/tidownloader-linux-x86_64.tar.gz)
+   - 🪟 **Windows (x64)**: [`tidownloader-windows-x86_64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-windows-x86_64.zip)
+   - 🪟 **Windows (ARM64)**: [`tidownloader-windows-arm64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-windows-arm64.zip)
+   - 🍏 **macOS (Apple Silicon M1/M2/M3/M4)**: [`tidownloader-macos-arm64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-macos-arm64.zip)
+   - 🍏 **macOS (Intel x64)**: [`tidownloader-macos-x86_64.zip`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-macos-x86_64.zip)
+   - 🐧 **Linux (x64)**: [`tidownloader-linux-x86_64.tar.gz`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-linux-x86_64.tar.gz)
+   - 🐧 **Linux (ARM64)**: [`tidownloader-linux-arm64.tar.gz`](https://github.com/JaviLabarumDJ/tidownloader/releases/download/v0.2.0/tidownloader-linux-arm64.tar.gz)
 2. Extract the archive.
 3. Run `tidownloader-web` (double-click on Windows / run `./tidownloader-web` in terminal on Linux & macOS) — it starts the server and opens your browser automatically at `http://localhost:8000`.
 4. Alternatively, use `tidownloader <urls>` for the direct command-line interface.

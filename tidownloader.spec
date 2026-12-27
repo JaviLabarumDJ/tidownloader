@@ -24,9 +24,12 @@ hiddenimports = [
     'sqlite3',
     'm3u8',
     'rich',
+    'tidownloader.tracklist',
+    'tidownloader.soundcloud',
 ]
 hiddenimports += collect_submodules('tidownloader')
 hiddenimports += collect_submodules('tidalapi')
+hiddenimports += collect_submodules('mutagen')
 
 # --- 1. tidownloader (CLI) ---
 cli_a = Analysis(

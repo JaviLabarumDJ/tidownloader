@@ -149,6 +149,40 @@ class JobQueue:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_job(row)
 
+    def add_tracklist(
+        self,
+        name: str,
+        tracks: list[dict],
+        quality: str,
+        output_dir: str,
+        *,
+        flat: bool = True,
+    ) -> Job:
+        now = _now()
+        clean_name = (name or "Tracklist").strip()
+        scheme = "tracklist://flat/" if flat else "tracklist://structured/"
+        url = f"{scheme}{clean_name}"
+        initial_tracks = [
+            TrackProgress(
+                track_id=int(t["track_id"]),
+                title=str(t.get("title") or ""),
+                artists=list(t.get("artists") or []),
+                status="pending",
+            ).to_dict()
+            for t in tracks
+            if t.get("track_id")
+        ]
+        payload = json.dumps(initial_tracks, ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO jobs (url, name, quality, status, total_tracks, output_dir, created_at, updated_at, tracks_json)"
+                " VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                (url, clean_name, quality, len(initial_tracks), output_dir, now, now, payload),
+            )
+            job_id = cur.lastrowid
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_job(row)
+
     def get(self, job_id: int) -> Optional[Job]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -433,14 +467,76 @@ class Worker:
             self.queue.update(job.id, status="error", error="Not logged in. Visit Settings to log in.")
             return
 
-        try:
-            tracks_meta, name = resolve_url(session, job.url)
-        except Exception as exc:
-            LOG.exception("Resolve failed for job %s", job.id)
-            self.queue.update(job.id, status="error", error=f"Resolve failed: {exc}")
-            return
+        is_tracklist = job.url.startswith("tracklist://")
+        is_flat_tracklist = job.url.startswith("tracklist://flat/")
 
-        is_playlist = "playlist" in job.url
+        if is_tracklist:
+            from concurrent.futures import ThreadPoolExecutor
+
+            name = job.name or "Tracklist"
+            valid_entries = [e for e in job.tracks if isinstance(e, dict) and e.get("track_id")]
+            if not valid_entries:
+                self.queue.update(job.id, status="error", error="Tracklist has no tracks to download.")
+                return
+
+            self.queue.update(job.id, status="running", name=name, total_tracks=len(valid_entries))
+
+            def _fetch_one(entry: dict) -> TrackInfo:
+                tid = str(entry["track_id"])
+                # Already downloaded/skipped on a previous run: skip extra API call!
+                if entry.get("status") in ("done", "skipped"):
+                    return TrackInfo(
+                        track_id=int(entry["track_id"]),
+                        title=str(entry.get("title") or f"Track {tid}"),
+                        artists=list(entry.get("artists") or ["Unknown"]),
+                        album=name,
+                        album_id=0,
+                        cover_id=None,
+                        duration=0,
+                        isrc=None,
+                        track_number=None,
+                        disc_number=None,
+                        release_date=None,
+                        explicit=False,
+                    )
+                try:
+                    return api.fetch_track(session, tid)
+                except Exception as exc:
+                    LOG.warning("Failed to fetch track %s in tracklist job %s: %s", tid, job.id, exc)
+                    return TrackInfo(
+                        track_id=int(entry["track_id"]),
+                        title=str(entry.get("title") or f"Track {tid}"),
+                        artists=list(entry.get("artists") or ["Unknown"]),
+                        album=name,
+                        album_id=0,
+                        cover_id=None,
+                        duration=0,
+                        isrc=None,
+                        track_number=None,
+                        disc_number=None,
+                        release_date=None,
+                        explicit=False,
+                    )
+
+            with ThreadPoolExecutor(max_workers=min(5, len(valid_entries))) as meta_pool:
+                tracks_meta = list(meta_pool.map(_fetch_one, valid_entries))
+
+            if is_flat_tracklist:
+                # Save all matched tracklist tracks cleanly inside output_dir
+                # without scattering them across per-album folders.
+                cfg.folder_template = ""
+                cfg.create_compilation_folder = False
+                if "{artist}" not in cfg.filename_template and "{artists}" not in cfg.filename_template:
+                    cfg.filename_template = "{artist} - {title}"
+        else:
+            try:
+                tracks_meta, name = resolve_url(session, job.url)
+            except Exception as exc:
+                LOG.exception("Resolve failed for job %s", job.id)
+                self.queue.update(job.id, status="error", error=f"Resolve failed: {exc}")
+                return
+
+        is_playlist = (not is_tracklist) and ("playlist" in job.url)
 
         # Build per-track progress list (preserving any already done/skipped tracks from prior run).
         existing_tracks = {t.get("track_id"): t for t in job.tracks if isinstance(t, dict)}

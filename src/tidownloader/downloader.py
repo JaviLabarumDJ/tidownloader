@@ -213,18 +213,21 @@ def _fetch_stream_and_manifest(
 
     for attempt in range(max_retries):
         try:
+            # Space out stream API calls without holding the lock across network I/O,
+            # so one slow socket never blocks other parallel workers.
             with _STREAM_LOCK:
-                elapsed = time.time() - _LAST_STREAM_TIME
-                if elapsed < 1.0:
-                    time.sleep(1.0 - elapsed)
-                _LAST_STREAM_TIME = time.time()
+                now = time.time()
+                wait_for = max(0.0, (_LAST_STREAM_TIME + 0.8) - now)
+                _LAST_STREAM_TIME = now + wait_for
+            if wait_for > 0:
+                time.sleep(wait_for)
 
-                track_obj = session.track(track_id)
-                if session.config.quality != preferred_quality:
-                    session.config.quality = preferred_quality
-                stream = track_obj.get_stream()
-                manifest = stream.get_stream_manifest()
-                return stream, manifest
+            track_obj = session.track(track_id)
+            if session.config.quality != preferred_quality:
+                session.config.quality = preferred_quality
+            stream = track_obj.get_stream()
+            manifest = stream.get_stream_manifest()
+            return stream, manifest
         except Exception as exc:
             msg = str(exc)
             try:
@@ -543,7 +546,7 @@ def download_track(
     if cfg.embed_lyrics or cfg.save_lrc_file:
         lyrics_plain, lyrics_synced = _fetch_lyrics(session, used_track_id or track.track_id)
 
-    upc = _fetch_upc(session, track.album_id) if cfg.embed_upc else ""
+    upc = _fetch_upc(session, track.album_id) if (cfg.embed_upc and target_extension != "mp3") else ""
 
     # Tag the *final* path (post-conversion), so the tags match the
     # actual file format the user asked for. If we tag the M4A source

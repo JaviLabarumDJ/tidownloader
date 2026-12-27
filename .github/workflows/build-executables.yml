@@ -13,7 +13,7 @@ on:
       release_tag:
         description: 'Release tag (if not triggered by tag)'
         type: string
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -22,6 +22,7 @@ jobs:
   build:
     name: Build on ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,14 +31,32 @@ jobs:
             arch: x86_64
             artifact_name: tidownloader-linux-x86_64
             archive_ext: tar.gz
+            optional: false
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            artifact_name: tidownloader-linux-arm64
+            archive_ext: tar.gz
+            optional: true
           - os: windows-latest
             arch: x86_64
             artifact_name: tidownloader-windows-x86_64
             archive_ext: zip
+            optional: false
+          - os: windows-11-arm
+            arch: arm64
+            artifact_name: tidownloader-windows-arm64
+            archive_ext: zip
+            optional: true
           - os: macos-latest
             arch: arm64
             artifact_name: tidownloader-macos-arm64
             archive_ext: zip
+            optional: false
+          - os: macos-15-intel
+            arch: x86_64
+            artifact_name: tidownloader-macos-x86_64
+            archive_ext: zip
+            optional: true
 
     steps:
       - name: Check out repository
@@ -52,12 +71,30 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller
+          pip install pyinstaller pytest
           pip install .
+
+      - name: Run test suite
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          pytest -q tests/test_unit.py tests/test_web.py tests/test_tracklist.py tests/test_soundcloud.py
 
       - name: Build executables with PyInstaller
         run: |
           pyinstaller --noconfirm --clean tidownloader.spec
+
+      - name: Smoke test built binaries (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./dist/tidownloader --help > /dev/null
+          ./dist/tidownloader-web --help > /dev/null
+
+      - name: Smoke test built binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./dist/tidownloader.exe --help | Out-Null
+          ./dist/tidownloader-web.exe --help | Out-Null
 
       - name: Package artifacts (Windows)
         if: runner.os == 'Windows'
@@ -110,6 +147,12 @@ jobs:
         with:
           path: release_assets
           merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Determine tag name
         id: tag

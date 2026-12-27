@@ -8,10 +8,40 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import requests.adapters
 import tidalapi
 
 CONFIG_DIR = Path.home() / ".config" / "tidownloader"
 SESSION_FILE = CONFIG_DIR / "session.json"
+DEFAULT_HTTP_TIMEOUT = (10, 25)  # (connect_sec, read_sec)
+
+
+def configure_session_http(session: tidalapi.Session) -> tidalapi.Session:
+    """Ensure tidalapi's underlying requests.Session always has a socket timeout
+    and a pool large enough for concurrent workers.
+
+    Without this, tidalapi.request.Requests.basic_request() calls
+    request_session.request(...) with timeout=None, which can hang threads for
+    15+ minutes on a stalled TCP connection.
+    """
+    req_sess = getattr(session, "request_session", None)
+    if req_sess is None or getattr(req_sess, "_td_patched", False):
+        return session
+
+    adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
+    req_sess.mount("https://", adapter)
+    req_sess.mount("http://", adapter)
+
+    orig_request = req_sess.request
+
+    def _timed_request(method, url, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = DEFAULT_HTTP_TIMEOUT
+        return orig_request(method, url, **kwargs)
+
+    req_sess.request = _timed_request  # type: ignore[method-assign]
+    req_sess._td_patched = True  # type: ignore[attr-defined]
+    return session
 
 
 def ensure_config_dir() -> None:
@@ -55,6 +85,7 @@ def _coerce_datetime(value: Any) -> Optional[datetime]:
 
 def _dict_to_session(data: dict) -> tidalapi.Session:
     session = tidalapi.Session()
+    configure_session_http(session)
     session.load_oauth_session(
         data["token_type"],
         data["access_token"],

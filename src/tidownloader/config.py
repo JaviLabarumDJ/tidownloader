@@ -10,11 +10,119 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import shutil
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Dict
 
 LOG = logging.getLogger("tidownloader.config")
+
+
+def is_docker_env() -> bool:
+    """Return True when running inside a Docker container."""
+    return Path("/.dockerenv").exists()
+
+
+def _parse_xdg_user_dir(key: str) -> Path | None:
+    """Read XDG user directory (e.g. XDG_MUSIC_DIR) on Linux without spawning a process."""
+    xdg_file = Path.home() / ".config" / "user-dirs.dirs"
+    if not xdg_file.exists():
+        return None
+    try:
+        content = xdg_file.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(rf'^{re.escape(key)}="([^"]+)"', content, re.MULTILINE)
+        if not m:
+            return None
+        raw = m.group(1).replace("$HOME", str(Path.home()))
+        return Path(raw).expanduser()
+    except Exception:
+        return None
+
+
+def default_music_dir() -> Path:
+    """Detect the user's real OS Music folder (outside the project)."""
+    if is_docker_env():
+        return Path("/downloads")
+
+    xdg_music = _parse_xdg_user_dir("XDG_MUSIC_DIR")
+    if xdg_music and xdg_music.exists():
+        return xdg_music.resolve()
+
+    home = Path.home()
+    for candidate in ("Música", "Music", "Musica"):
+        p = home / candidate
+        if p.exists() and p.is_dir():
+            return p.resolve()
+
+    return (home / "Music").resolve()
+
+
+def quick_folder_presets() -> list[dict[str, str]]:
+    """Return convenient PC destination folder presets for the UI."""
+    if is_docker_env():
+        return [
+            {"id": "docker", "label": "Docker (/downloads)", "icon": "folder", "path": "/downloads"},
+        ]
+
+    home = Path.home().resolve()
+    presets: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(pid: str, label: str, icon: str, path: Path | None) -> None:
+        if path is None:
+            return
+        try:
+            resolved = path.expanduser().resolve()
+        except Exception:
+            return
+        key = str(resolved)
+        if key in seen:
+            return
+        if resolved.exists() and resolved.is_dir():
+            seen.add(key)
+            presets.append({"id": pid, "label": label, "icon": icon, "path": key})
+
+    _add("music", "Música", "music", default_music_dir())
+
+    xdg_dl = _parse_xdg_user_dir("XDG_DOWNLOAD_DIR")
+    _add("downloads", "Descargas", "download", xdg_dl)
+    for name in ("Descargas", "Downloads"):
+        _add("downloads", name, "download", home / name)
+
+    xdg_desk = _parse_xdg_user_dir("XDG_DESKTOP_DIR")
+    _add("desktop", "Escritorio", "desktop", xdg_desk)
+    for name in ("Escritorio", "Desktop"):
+        _add("desktop", name, "desktop", home / name)
+
+    _add("home", "Carpeta personal", "home", home)
+    return presets
+
+
+def folder_status(path_str: str) -> dict[str, Any]:
+    """Return existence, writability and free disk space for a path."""
+    p = Path(path_str).expanduser()
+    exists = p.exists() and p.is_dir()
+    probe = p if exists else p.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    writable = os.access(probe, os.W_OK) if probe.exists() else False
+    free_bytes = 0
+    total_bytes = 0
+    try:
+        usage = shutil.disk_usage(probe)
+        free_bytes = usage.free
+        total_bytes = usage.total
+    except OSError:
+        pass
+    return {
+        "path": str(p),
+        "exists": exists,
+        "writable": writable,
+        "free_bytes": free_bytes,
+        "total_bytes": total_bytes,
+    }
 
 
 # --------------------------------------------------------------------------- #

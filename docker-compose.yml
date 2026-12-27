@@ -15,8 +15,9 @@ services:
       - TZ=UTC
       - PYTHONUNBUFFERED=1
     volumes:
-      # Persisted downloads. Change the host path to wherever you want them.
-      - ./downloads:/downloads
+      # Persisted downloads — maps directly to your PC's Music folder by default.
+      # Override with TIDOWNLOADER_DOWNLOAD_DIR=/your/path if needed.
+      - ${TIDOWNLOADER_DOWNLOAD_DIR:-~/Música}:/downloads
       # Persisted session + queue. Survives `docker compose down`.
       - ./data:/data
     healthcheck:
