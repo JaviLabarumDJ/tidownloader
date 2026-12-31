@@ -701,16 +701,24 @@ class Worker:
                 _send_webhook(cfg, updated_job, final_status)
 
     def _write_m3u8(self, cfg: Config, name: str, tracks: list[TrackInfo]) -> None:
-        from ..metadata import write_m3u8
+        from ..config import QUALITY_OPTIONS, resolve_quality_key
+        from ..metadata import target_path_for_track, write_m3u8
+
         out_dir = Path(cfg.download_path)
+        ext = QUALITY_OPTIONS[resolve_quality_key(cfg.quality)].file_extension
         entries = []
-        for t in tracks:
-            from ..metadata import target_path_for_track
+        for idx, t in enumerate(tracks, 1):
             try:
-                target, folder_rel = target_path_for_track(
-                    t, cfg, extension="flac",
-                    playlist_name=name, playlist_index=tracks.index(t) + 1,
+                target, _folder_rel = target_path_for_track(
+                    t, cfg, extension=ext,
+                    playlist_name=name, playlist_index=idx,
                 )
+                if not target.exists():
+                    for alt_ext in ("mp3", "flac", "m4a"):
+                        cand = target.with_suffix(f".{alt_ext}")
+                        if cand.exists():
+                            target = cand
+                            break
                 rel = target.parent.relative_to(out_dir).as_posix()
                 entries.append((rel, target.name))
             except Exception:

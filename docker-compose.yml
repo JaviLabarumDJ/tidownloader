@@ -6,6 +6,7 @@ services:
     image: tidownloader:latest
     container_name: tidownloader
     restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
     ports:
       - "8000:8000"
     dns:
