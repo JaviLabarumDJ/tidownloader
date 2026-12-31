@@ -7,11 +7,11 @@ const STATE = {
   themes: [],
   currentTheme: localStorage.getItem("td-theme") || "dark-cyan",
   isLoggedIn: false,
-  currentTab: localStorage.getItem("td-tab") || "queue",
+  currentTab: "queue",
   expandedJobs: new Set(JSON.parse(localStorage.getItem("td-expanded") || "[]")),
   filesCache: [],
   filesSearch: "",
-  inputMode: localStorage.getItem("td-mode") || "tracklist",
+  inputMode: "url",
   queueFilter: "all",
   playingPath: null,
   searchQuery: "",
@@ -84,8 +84,10 @@ function renderThemeSwatches() {
   STATE.themes.forEach((theme) => {
     const btn = document.createElement("button");
     btn.className = "theme-swatch" + (theme.id === STATE.currentTheme ? " active" : "");
+    btn.dataset.mode = theme.mode || (theme.id.startsWith("light") ? "light" : "dark");
     btn.style.setProperty("--swatch", theme.swatch);
     btn.title = theme.name;
+    btn.setAttribute("aria-label", theme.name);
     btn.addEventListener("click", () => setTheme(theme.id));
     container.appendChild(btn);
   });
@@ -193,15 +195,54 @@ function confirmDialog(message, title = null) {
   });
 }
 
-// ---------- Tabs ----------
+// ---------- Routes & Tabs ----------
 
-function switchTab(tab) {
+const MODE_TO_PATH = {
+  url: "/downloads/url",
+  search: "/downloads/search",
+  tracklist: "/downloads/tracklist",
+  soundcloud: "/downloads/mashups",
+};
+
+function parseRoute(pathname) {
+  const p = (pathname || "/").replace(/\/+$/, "") || "/";
+  if (p === "/library") return { tab: "files", mode: null };
+  if (p === "/settings") return { tab: "settings", mode: null };
+  if (p === "/downloads/search") return { tab: "queue", mode: "search" };
+  if (p === "/downloads/tracklist") return { tab: "queue", mode: "tracklist" };
+  if (p === "/downloads/mashups" || p === "/downloads/soundcloud") return { tab: "queue", mode: "soundcloud" };
+  return { tab: "queue", mode: "url" };
+}
+
+function routeFor(tab, mode) {
+  if (tab === "files") return "/library";
+  if (tab === "settings") return "/settings";
+  return MODE_TO_PATH[mode || STATE.inputMode] || "/downloads/url";
+}
+
+function syncHistory(url, push) {
+  if (window.location.pathname === url) return;
+  try {
+    if (push) history.pushState({ url }, "", url);
+    else history.replaceState({ url }, "", url);
+  } catch {}
+}
+
+let filesLoaded = false;
+let settingsLoaded = false;
+
+function switchTab(tab, opts = {}) {
+  const { push = false } = opts;
+  const changed = STATE.currentTab !== tab;
   STATE.currentTab = tab;
   $$(".nav-item, .mobile-nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${tab}`));
   updatePageTitle();
-  if (tab === "files") refreshFiles();
-  if (tab === "settings") {
+  window.__td_syncStageMeta?.(tab);
+  if (push) syncHistory(routeFor(tab, STATE.inputMode), true);
+  if (changed) window.scrollTo({ top: 0, behavior: "instant" });
+  if (tab === "files" && !filesLoaded) refreshFiles();
+  if (tab === "settings" && !settingsLoaded) {
     refreshPcFolder();
     refreshSettings();
   }
@@ -211,12 +252,28 @@ function switchTab(tab) {
 function updatePageTitle() {
   const keyTitle = `page.${STATE.currentTab}.title`;
   const keySubtitle = `page.${STATE.currentTab}.subtitle`;
-  $("#page-title").textContent = t(keyTitle);
-  $("#page-subtitle").textContent = t(keySubtitle);
+  const titleEl = $("#page-title");
+  const subEl = $("#page-subtitle");
+  const pageTitle = t(keyTitle);
+  if (titleEl) titleEl.textContent = pageTitle;
+  if (subEl) subEl.textContent = t(keySubtitle);
+  document.title = pageTitle && pageTitle !== keyTitle ? `${pageTitle} · tidownloader` : "tidownloader";
 }
 
 $$(".nav-item, .mobile-nav-item").forEach((b) => {
-  b.addEventListener("click", () => switchTab(b.dataset.tab));
+  b.addEventListener("click", (e) => {
+    if (b.tagName === "A") {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+    }
+    switchTab(b.dataset.tab, { push: true });
+  });
+});
+
+window.addEventListener("popstate", () => {
+  const route = parseRoute(window.location.pathname);
+  if (route.mode) setInputMode(route.mode, { push: false, focus: false });
+  switchTab(route.tab, { push: false });
 });
 
 // ---------- Auth ----------
@@ -289,10 +346,6 @@ $("#login-btn").addEventListener("click", async () => {
     clearInterval(poll);
     $("#login-hint").textContent = t("login.expired");
   }, (data.expires_in || 600) * 1000);
-});
-
-$("#login-close").addEventListener("click", () => {
-  $("#login-modal").classList.add("hidden");
 });
 
 $("#login-close").addEventListener("click", () => {
@@ -413,38 +466,47 @@ $("#add-form").addEventListener("submit", async (e) => {
 
 // ---------- Input mode toggle ----------
 
-function setInputMode(mode) {
-  STATE.inputMode = mode;
-  try { localStorage.setItem("td-mode", mode); } catch {}
+function setInputMode(mode, opts = {}) {
+  const { push = false, focus = false } = opts;
+  const valid = MODE_TO_PATH[mode] ? mode : "url";
+  STATE.inputMode = valid;
+  try { localStorage.setItem("td-mode", valid); } catch {}
   $$(".mode-btn").forEach((b) => {
-    const active = b.dataset.mode === mode;
+    const active = b.dataset.mode === valid;
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", active ? "true" : "false");
   });
   $$("[data-mode-panel]").forEach((p) => {
-    p.classList.toggle("active", p.dataset.modePanel === mode);
+    p.classList.toggle("active", p.dataset.modePanel === valid);
   });
-  if (mode === "search") {
-    setTimeout(() => $("#search-input")?.focus(), 50);
-  } else if (mode === "tracklist") {
-    setTimeout(() => $("#tracklist-text")?.focus(), 50);
-  } else if (mode === "soundcloud") {
-    setTimeout(() => $("#sc-search-input")?.focus(), 50);
+  if (push && STATE.currentTab === "queue") {
+    syncHistory(MODE_TO_PATH[valid], true);
+  }
+  if (valid === "soundcloud") {
     refreshScInbox();
     startScInboxPolling();
   } else {
-    setTimeout(() => $("#url")?.focus(), 50);
-  }
-  if (mode !== "soundcloud") {
     stopScInboxPolling();
+  }
+  if (focus) {
+    requestAnimationFrame(() => {
+      if (valid === "search") $("#search-input")?.focus();
+      else if (valid === "tracklist") $("#tracklist-text")?.focus();
+      else if (valid === "soundcloud") $("#sc-search-input")?.focus();
+      else $("#url")?.focus();
+    });
   }
 }
 
 $$(".mode-btn").forEach((b) => {
-  b.addEventListener("click", () => setInputMode(b.dataset.mode));
+  b.addEventListener("click", (e) => {
+    if (b.tagName === "A") {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+    }
+    setInputMode(b.dataset.mode, { push: true, focus: false });
+  });
 });
-
-setInputMode(STATE.inputMode);
 
 // ---------- Search ----------
 
@@ -672,30 +734,62 @@ function trackIconSVG(status) {
   return icons[status] || icons.pending;
 }
 
+function jobStatusLabel(status) {
+  const key = `job.status.${status}`;
+  const label = t(key);
+  return label !== key ? label : status;
+}
+
+function shortTidalUrl(url) {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.replace(/^www\./, "")}${u.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
+const jobTrackUiState = new Map(); // jobId -> { filter, query }
+function getJobTrackUi(jobId) {
+  let st = jobTrackUiState.get(jobId);
+  if (!st) {
+    st = { filter: "all", query: "" };
+    jobTrackUiState.set(jobId, st);
+  }
+  return st;
+}
+
 function buildJobCard(j) {
-  const expanded = STATE.expandedJobs.has(j.id);
-  const card = document.createElement("div");
+  const card = document.createElement("article");
   card.className = "job-card" + (j.status === "running" ? " running" : "");
   card.dataset.jobId = String(j.id);
 
-  // Head
+  // Header
   const head = document.createElement("div");
   head.className = "job-head";
+
   const titleEl = document.createElement("div");
-  titleEl.className = "job-title";
+  titleEl.className = "job-title-col";
   const h3 = document.createElement("h3");
+  h3.className = "job-title";
   h3.textContent = j.name || j.url;
+
   const subRow = document.createElement("div");
   subRow.className = "job-sub-row";
-  const urlEl = document.createElement("div");
+  const urlEl = document.createElement("a");
   urlEl.className = "job-url";
-  urlEl.textContent = j.url;
+  urlEl.target = "_blank";
+  urlEl.rel = "noopener";
+  urlEl.href = j.url || "#";
+  urlEl.textContent = shortTidalUrl(j.url || "");
+  urlEl.title = j.url || "";
   const destEl = document.createElement("span");
   destEl.className = "job-dest-chip";
-  destEl.textContent = j.output_dir ? `📂 ${j.output_dir.split(/[\\/]/).filter(Boolean).slice(-2).join("/")}` : "";
+  destEl.textContent = j.output_dir ? j.output_dir.split(/[\\/]/).filter(Boolean).slice(-2).join("/") : "";
   destEl.title = j.output_dir || "";
   subRow.append(urlEl, destEl);
   titleEl.append(h3, subRow);
+
   const meta = document.createElement("div");
   meta.className = "job-meta";
   const qualityPill = document.createElement("span");
@@ -703,18 +797,18 @@ function buildJobCard(j) {
   qualityPill.textContent = QUALITY_LABEL[j.quality] || j.quality;
   const statusChip = document.createElement("span");
   statusChip.className = `status-chip ${j.status}`;
-  statusChip.innerHTML = `<span class="dot"></span>${escapeHtml(j.status)}`;
+  statusChip.innerHTML = `<span class="dot"></span><span>${escapeHtml(jobStatusLabel(j.status))}</span>`;
   const actions = document.createElement("div");
   actions.className = "job-actions";
   actions.innerHTML = `
-    <button class="btn btn-ghost" data-action="retry-failed" title="${escapeHtml(t("job.retryFailed"))}" style="display:none;color:var(--warning)" aria-label="${escapeHtml(t("job.retryFailed"))}">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/><circle cx="12" cy="12" r="1"/></svg>
+    <button type="button" class="icon-btn" data-action="retry-failed" title="${escapeHtml(t("job.retryFailed"))}" style="display:none;color:var(--warn)" aria-label="${escapeHtml(t("job.retryFailed"))}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/><circle cx="12" cy="12" r="1"/></svg>
     </button>
-    <button class="btn btn-ghost" data-action="retry" title="Retry">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+    <button type="button" class="icon-btn" data-action="retry" title="${escapeHtml(t("job.retry"))}" aria-label="${escapeHtml(t("job.retry"))}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
     </button>
-    <button class="btn btn-ghost" data-action="delete" title="Remove">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+    <button type="button" class="icon-btn danger" data-action="delete" title="${escapeHtml(t("job.remove"))}" aria-label="${escapeHtml(t("job.remove"))}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
     </button>
   `;
   meta.append(qualityPill, statusChip, actions);
@@ -724,19 +818,32 @@ function buildJobCard(j) {
   // Progress
   const progressWrap = document.createElement("div");
   progressWrap.className = "job-progress";
+  const progressTop = document.createElement("div");
+  progressTop.className = "progress-top-row";
+  const currentTrackEl = document.createElement("div");
+  currentTrackEl.className = "job-current-track";
+  const pctEl = document.createElement("div");
+  pctEl.className = "progress-pct";
+  pctEl.textContent = "0%";
+  progressTop.append(currentTrackEl, pctEl);
+
   const trackEl = document.createElement("div");
   trackEl.className = "progress-track";
   const fillEl = document.createElement("div");
   fillEl.className = "progress-fill";
   trackEl.append(fillEl);
+
   const stats = document.createElement("div");
   stats.className = "progress-stats";
-  progressWrap.append(trackEl, stats);
+  progressWrap.append(progressTop, trackEl, stats);
   card.append(progressWrap);
 
-  // Tracks toggle + list
+  // Tracks panel wrapper
   const tracksWrap = document.createElement("div");
+  tracksWrap.className = "tracks-wrap";
+
   const toggle = document.createElement("button");
+  toggle.type = "button";
   toggle.className = "tracks-toggle";
   toggle.dataset.action = "toggle-tracks";
   const toggleLabel = document.createElement("span");
@@ -750,12 +857,73 @@ function buildJobCard(j) {
   chevron.innerHTML = '<polyline points="6 9 12 15 18 9"/>';
   toggle.append(chevron);
   tracksWrap.append(toggle);
+
+  // Collapsible Track Panel (Toolbar + Table Head + Scrollable Body)
+  const panel = document.createElement("div");
+  panel.className = "tracks-panel";
+  panel.hidden = true;
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "tracks-toolbar";
+  const filters = document.createElement("div");
+  filters.className = "tracks-filters";
+  const filterDefs = [
+    ["all", "job.filter.all"],
+    ["active", "job.filter.active"],
+    ["done", "job.filter.done"],
+    ["skipped", "job.filter.skipped"],
+    ["failed", "job.filter.failed"],
+  ];
+  const filterBtns = {};
+  filterDefs.forEach(([key, i18nKey]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tf-chip" + (key === "all" ? " active" : "");
+    b.dataset.trackFilter = key;
+    b.textContent = t(i18nKey);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const st = getJobTrackUi(j.id);
+      st.filter = key;
+      Object.entries(filterBtns).forEach(([k, el]) => el.classList.toggle("active", k === key));
+      applyJobTrackFilters(j.id);
+    });
+    filterBtns[key] = b;
+    filters.append(b);
+  });
+
+  const searchInput = document.createElement("input");
+  searchInput.type = "search";
+  searchInput.className = "tracks-search";
+  searchInput.placeholder = t("job.filter.search");
+  searchInput.addEventListener("input", (e) => {
+    getJobTrackUi(j.id).query = e.target.value.trim().toLowerCase();
+    applyJobTrackFilters(j.id);
+  });
+  toolbar.append(filters, searchInput);
+
+  const tableHead = document.createElement("div");
+  tableHead.className = "tracks-table-head";
+  tableHead.innerHTML = `
+    <span>#</span>
+    <span>${escapeHtml(t("job.col.track"))}</span>
+    <span class="right">${escapeHtml(t("job.col.progress"))}</span>
+    <span class="right">${escapeHtml(t("job.col.status"))}</span>
+  `;
+
   const list = document.createElement("div");
   list.className = "tracks-list";
-  tracksWrap.append(list);
+
+  const emptyFilter = document.createElement("div");
+  emptyFilter.className = "tracks-empty";
+  emptyFilter.hidden = true;
+  emptyFilter.textContent = t("job.tracks.empty");
+
+  panel.append(toolbar, tableHead, list, emptyFilter);
+  tracksWrap.append(panel);
   card.append(tracksWrap);
 
-  // Error
+  // Error banner
   const errorEl = document.createElement("div");
   errorEl.className = "job-error";
   errorEl.hidden = true;
@@ -766,10 +934,11 @@ function buildJobCard(j) {
     h3, urlEl, destEl,
     qualityPill, statusChip,
     retryFailedBtn: actions.querySelector('[data-action="retry-failed"]'),
-    fillEl, stats,
-    toggle, toggleLabel, chevron, list,
+    currentTrackEl, pctEl, fillEl, stats,
+    toggle, toggleLabel, chevron,
+    panel, list, emptyFilter, filterBtns, searchInput,
     errorEl,
-    trackNodes: new Map(), // trackId → { row, status, fill, pct, label }
+    trackNodes: new Map(), // trackId → { row, idxEl, statusIcon, statusText, titleEl, artistEl, errEl, fill, pct, data }
   };
   STATE.jobNodes.set(j.id, refs);
 
@@ -780,7 +949,7 @@ function buildJobCard(j) {
 
 function handleJobClick(e, jobId) {
   const btn = e.target.closest("button");
-  if (!btn) return;
+  if (!btn || btn.dataset.trackFilter) return;
   const action = btn.dataset.action;
   if (action === "retry") retryJob(jobId);
   else if (action === "retry-failed") retryFailedJob(jobId);
@@ -821,8 +990,6 @@ function toggleTracks(jobId) {
 // Track which files have been synced to the local folder so we don't
 // re-copy them on every poll.
 function syncKeyFor(t) {
-  // The track object doesn't include the file path, only metadata.
-  // We key by trackId so retries are safe.
   return `track:${t.track_id}`;
 }
 function syncNewlyCompletedTracks(tracks) {
@@ -833,10 +1000,6 @@ function syncNewlyCompletedTracks(tracks) {
     if (STATE.syncedFiles.has(key)) continue;
     STATE.syncedFiles.add(key);
     persistSyncedFiles();
-    // We don't know the file path from the track payload. Build it
-    // the same way the server does — by hitting /api/files for the job's
-    // folder structure, or by guessing. Simpler: call a small endpoint
-    // that returns { track_id: path } map.
     syncTrackToLocal(t, key);
   }
 }
@@ -846,10 +1009,6 @@ function persistSyncedFiles() {
   } catch {}
 }
 async function syncTrackToLocal(t, key) {
-  // Look up the file's relative path via /api/files (cheaper than a
-  // separate endpoint). We do a best-effort filename match: the file
-  // we want is the one in the job's folder whose name starts with the
-  // track number and contains the title.
   try {
     const filesRes = await fetch("/api/files");
     const files = await filesRes.json();
@@ -863,41 +1022,81 @@ async function syncTrackToLocal(t, key) {
   }
 }
 
-function buildTrackRow(t) {
+function buildTrackRow(track, index) {
   const row = document.createElement("div");
-  row.className = "track-row";
-  row.dataset.trackId = String(t.track_id);
-  const statusEl = document.createElement("div");
-  statusEl.className = `track-status ${t.status}`;
-  statusEl.innerHTML = trackIconSVG(t.status);
-  row.append(statusEl);
+  row.className = `track-row ${track.status || "pending"}`;
+  row.dataset.trackId = String(track.track_id);
+
+  const idxEl = document.createElement("span");
+  idxEl.className = "track-idx";
+  idxEl.textContent = String(index + 1).padStart(2, "0");
+
   const info = document.createElement("div");
   info.className = "track-info";
-  const title = document.createElement("div");
-  title.className = "track-title-text";
-  title.textContent = t.title;
-  const artists = document.createElement("div");
-  artists.className = "track-artist-text";
-  artists.textContent = (t.artists || []).join(", ");
+  const titleEl = document.createElement("div");
+  titleEl.className = "track-title-text";
+  titleEl.textContent = track.title || "";
+  const artistEl = document.createElement("div");
+  artistEl.className = "track-artist-text";
+  artistEl.textContent = (track.artists || []).join(", ");
+  const errEl = document.createElement("div");
+  errEl.className = "track-err-text";
+  errEl.hidden = !track.error;
+  errEl.textContent = track.error || "";
+  info.append(titleEl, artistEl, errEl);
+
+  const progWrap = document.createElement("div");
+  progWrap.className = "track-progress";
   const bar = document.createElement("div");
   bar.className = "track-mini-bar";
   const fill = document.createElement("div");
   fill.className = "track-mini-fill";
   bar.append(fill);
-  info.append(title, artists, bar);
-  row.append(info);
-  const pct = document.createElement("div");
-  pct.className = "track-progress";
+  const pct = document.createElement("span");
+  pct.className = "track-pct";
   pct.textContent = "0%";
-  row.append(pct);
-  return { row, statusEl, fill, pct };
+  progWrap.append(bar, pct);
+
+  const statusBadge = document.createElement("span");
+  statusBadge.className = `track-status ${track.status || "pending"}`;
+  const statusIcon = document.createElement("span");
+  statusIcon.className = "track-status-ic";
+  statusIcon.innerHTML = trackIconSVG(track.status);
+  const statusText = document.createElement("span");
+  statusText.textContent = jobStatusLabel(track.status || "pending");
+  statusBadge.append(statusIcon, statusText);
+
+  row.append(idxEl, info, progWrap, statusBadge);
+  return { row, idxEl, titleEl, artistEl, errEl, fill, pct, statusBadge, statusIcon, statusText, lastStatus: track.status, data: track };
+}
+
+function applyJobTrackFilters(jobId) {
+  const refs = STATE.jobNodes.get(jobId);
+  if (!refs) return;
+  const st = getJobTrackUi(jobId);
+  let visible = 0;
+  for (const entry of refs.trackNodes.values()) {
+    const tr = entry.data || {};
+    const status = tr.status || "pending";
+    const matchFilter =
+      st.filter === "all" ||
+      (st.filter === "active" && (status === "downloading" || status === "pending")) ||
+      status === st.filter;
+    const matchQuery =
+      !st.query ||
+      (tr.title || "").toLowerCase().includes(st.query) ||
+      ((tr.artists || []).join(" ")).toLowerCase().includes(st.query);
+    const show = matchFilter && matchQuery;
+    entry.row.hidden = !show;
+    if (show) visible++;
+  }
+  refs.emptyFilter.hidden = visible > 0 || refs.trackNodes.size === 0;
 }
 
 function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 function setClass(el, cls) {
-  const newCls = el.className.split(" ").filter((c) => c && c !== el.dataset._lastClass).join(" ");
   if (el.className !== cls) el.className = cls;
 }
 
@@ -906,9 +1105,11 @@ function patchJob(j, refs) {
 
   // Title / url / dest / quality pill
   setText(refs.h3, j.name || j.url);
-  setText(refs.urlEl, j.url);
+  setText(refs.urlEl, shortTidalUrl(j.url || ""));
+  if (refs.urlEl.getAttribute("href") !== (j.url || "#")) refs.urlEl.setAttribute("href", j.url || "#");
+  refs.urlEl.title = j.url || "";
   if (refs.destEl) {
-    setText(refs.destEl, j.output_dir ? `📂 ${j.output_dir.split(/[\\/]/).filter(Boolean).slice(-2).join("/")}` : "");
+    setText(refs.destEl, j.output_dir ? j.output_dir.split(/[\\/]/).filter(Boolean).slice(-2).join("/") : "");
     refs.destEl.title = j.output_dir || "";
   }
   setText(refs.qualityPill, QUALITY_LABEL[j.quality] || j.quality);
@@ -916,7 +1117,7 @@ function patchJob(j, refs) {
   // Status chip
   const statusCls = `status-chip ${j.status}`;
   if (refs.statusChip.className !== statusCls) refs.statusChip.className = statusCls;
-  const chipHtml = `<span class="dot"></span>${escapeHtml(j.status)}`;
+  const chipHtml = `<span class="dot"></span><span>${escapeHtml(jobStatusLabel(j.status))}</span>`;
   if (refs.statusChip.innerHTML !== chipHtml) refs.statusChip.innerHTML = chipHtml;
 
   // Retry-failed button visibility
@@ -926,28 +1127,56 @@ function patchJob(j, refs) {
     refs.retryFailedBtn.title = t("job.retryFailed");
   }
 
-  // Card running border
+  // Card running state
   const cardCls = "job-card" + (j.status === "running" ? " running" : "");
   if (refs.card.className !== cardCls) refs.card.className = cardCls;
 
   // Job-level progress
-  const total = j.total_tracks || 0;
-  const done = (j.downloaded || 0) + (j.skipped || 0);
-  const pct = total ? Math.round((done / total) * 100) : (j.status === "done" ? 100 : 0);
+  const tracks = j.tracks || [];
+  const total = j.total_tracks || tracks.length || 0;
+  const doneCount = j.downloaded || 0;
+  const skippedCount = j.skipped || 0;
+  const failedCount = j.failed || 0;
+  const processed = doneCount + skippedCount + failedCount;
+  const pendingCount = Math.max(0, total - processed);
+  const pct = total ? Math.round((processed / total) * 100) : (j.status === "done" ? 100 : 0);
+
   refs.fillEl.style.width = pct + "%";
-  const statsParts = [`${done}/${total}`];
-  if (j.failed) statsParts.push(`<span style="color:var(--error)">${escapeHtml(t("job.failedSuffix", { n: j.failed }))}</span>`);
-  if (j.skipped) statsParts.push(`<span style="color:var(--warning)">${escapeHtml(t("job.skippedSuffix", { n: j.skipped }))}</span>`);
-  const statsHtml = statsParts.join(" ");
+  refs.fillEl.classList.toggle("is-running", j.status === "running");
+  setText(refs.pctEl, pct + "%");
+
+  const activeTrack = j.status === "running"
+    ? (tracks.find((tr) => tr.status === "downloading")?.title
+      || (j.current_track && !/^(saltado|skipped)$/i.test(j.current_track.trim()) ? j.current_track : ""))
+    : "";
+  setText(refs.currentTrackEl, activeTrack ? `▸ ${activeTrack}` : `${doneCount + skippedCount} / ${total}`);
+
+  const esLocale = (document.documentElement.dataset.locale || "es") === "es";
+  const fmtStat = (key, n) => {
+    if (esLocale && n === 1) {
+      if (key === "job.stat.done") return "1 hecha";
+      if (key === "job.stat.skipped") return "1 omitida";
+      if (key === "job.stat.failed") return "1 fallida";
+      if (key === "job.stat.pending") return "1 pendiente";
+    }
+    return t(key, { n });
+  };
+  const statPills = [
+    `<span class="jstat main">${doneCount + skippedCount} / ${total}</span>`,
+    `<span class="jstat done">${escapeHtml(fmtStat("job.stat.done", doneCount))}</span>`,
+  ];
+  if (skippedCount) statPills.push(`<span class="jstat skipped">${escapeHtml(fmtStat("job.stat.skipped", skippedCount))}</span>`);
+  if (failedCount) statPills.push(`<span class="jstat failed">${escapeHtml(fmtStat("job.stat.failed", failedCount))}</span>`);
+  if (pendingCount) statPills.push(`<span class="jstat pending">${escapeHtml(fmtStat("job.stat.pending", pendingCount))}</span>`);
+  const statsHtml = statPills.join("");
   if (refs.stats.innerHTML !== statsHtml) refs.stats.innerHTML = statsHtml;
 
-  // Tracks toggle visibility + label
-  const tracks = j.tracks || [];
+  // Tracks panel visibility + toggle label
   const expanded = STATE.expandedJobs.has(j.id);
   if (tracks.length === 0) {
     refs.toggle.hidden = true;
-    refs.list.hidden = true;
-    refs.list.classList.remove("open");
+    refs.panel.hidden = true;
+    refs.panel.classList.remove("open");
   } else {
     refs.toggle.hidden = false;
     setText(refs.toggleLabel,
@@ -955,27 +1184,53 @@ function patchJob(j, refs) {
         ? t("job.collapseTracks", { n: tracks.length })
         : t("job.expandTracks", { n: tracks.length }));
     refs.toggle.classList.toggle("open", expanded);
-    refs.list.classList.toggle("open", expanded);
+    refs.toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    refs.panel.hidden = !expanded;
+    refs.panel.classList.toggle("open", expanded);
 
-    // Track rows — patch in place.
+    // Update filter badge counts
+    const activeCount = tracks.filter((tr) => tr.status === "downloading" || tr.status === "pending").length;
+    setText(refs.filterBtns.all, `${t("job.filter.all")} (${tracks.length})`);
+    setText(refs.filterBtns.active, `${t("job.filter.active")} (${activeCount})`);
+    setText(refs.filterBtns.done, `${t("job.filter.done")} (${doneCount})`);
+    setText(refs.filterBtns.skipped, `${t("job.filter.skipped")} (${skippedCount})`);
+    setText(refs.filterBtns.failed, `${t("job.filter.failed")} (${failedCount})`);
+
+    // Patch track rows in place
     const seenIds = new Set();
-    tracks.forEach((t) => {
-      seenIds.add(t.track_id);
-      let entry = refs.trackNodes.get(t.track_id);
+    tracks.forEach((tr, idx) => {
+      seenIds.add(tr.track_id);
+      let entry = refs.trackNodes.get(tr.track_id);
       if (!entry) {
-        entry = buildTrackRow(t);
+        entry = buildTrackRow(tr, idx);
         refs.list.appendChild(entry.row);
-        refs.trackNodes.set(t.track_id, entry);
+        refs.trackNodes.set(tr.track_id, entry);
       }
-      const statusCls = `track-status ${t.status}`;
-      if (entry.statusEl.className !== statusCls) entry.statusEl.className = statusCls;
-      const pctValue = Math.max(0, Math.min(100, t.progress_pct || 0));
+      entry.data = tr;
+      const st = tr.status || "pending";
+      const rowCls = `track-row ${st}`;
+      if (entry.row.className !== rowCls) entry.row.className = rowCls;
+      setText(entry.idxEl, String(idx + 1).padStart(2, "0"));
+      if (entry.lastStatus !== st) {
+        entry.lastStatus = st;
+        entry.statusBadge.className = `track-status ${st}`;
+        entry.statusIcon.innerHTML = trackIconSVG(st);
+        setText(entry.statusText, jobStatusLabel(st));
+      }
+      if (tr.error) {
+        entry.errEl.hidden = false;
+        setText(entry.errEl, tr.error);
+      } else {
+        entry.errEl.hidden = true;
+      }
+      const pctValue = st === "done" || st === "skipped" ? 100 : Math.max(0, Math.min(100, tr.progress_pct || 0));
       entry.fill.style.width = pctValue + "%";
       setText(entry.pct, pctValue + "%");
     });
 
     // Auto-sync newly completed tracks to the user's local folder.
     syncNewlyCompletedTracks(tracks);
+
     // Remove track rows that no longer exist
     for (const [tid, entry] of refs.trackNodes) {
       if (!seenIds.has(tid)) {
@@ -983,6 +1238,7 @@ function patchJob(j, refs) {
         refs.trackNodes.delete(tid);
       }
     }
+    applyJobTrackFilters(j.id);
   }
 
   // Error message
@@ -1136,9 +1392,16 @@ async function refreshJobs() {
   }
 }
 
-// Polling — slower (5s) and pauses when tab is hidden.
+// Adaptive polling: 2.5s while jobs are active, 20s when idle; pauses when tab hidden.
+function hasActiveJobs() {
+  for (const j of STATE.currentJobsById.values()) {
+    if (j.status === "running" || j.status === "pending") return true;
+  }
+  return false;
+}
 function schedulePoll() {
   clearTimeout(STATE.pollTimer);
+  const delay = hasActiveJobs() ? 2500 : 20000;
   STATE.pollTimer = setTimeout(async () => {
     if (document.hidden) {
       schedulePoll();
@@ -1146,23 +1409,29 @@ function schedulePoll() {
     }
     await refreshJobs();
     schedulePoll();
-  }, 5000);
+  }, delay);
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshJobs();
+  if (!document.hidden) {
+    refreshJobs();
+    schedulePoll();
+  }
 });
 schedulePoll();
 refreshJobs();
 
-// ---------- Files: tree view (file manager) ----------
+// ---------- Files: tree view (file manager, lazy folder rendering) ----------
 
 let fileSearchTimer = null;
 let filesTreeCache = [];
 let expandedFolders = new Set(JSON.parse(localStorage.getItem("td-expanded-folders") || "[]"));
+let expandedAllFolders = new Set();
+const MAX_VISIBLE_FOLDER_ROWS = 120;
 
 async function refreshFiles() {
   const res = await fetch("/api/files/tree");
   filesTreeCache = await res.json();
+  filesLoaded = true;
   renderFiles();
 }
 
@@ -1203,14 +1472,20 @@ function fmtClock(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+const PLAY_ICON_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+const PAUSE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+
 function updatePlayerIcons() {
   const paused = !audioEl || audioEl.paused;
   const playIc = $("#player-play-icon");
   const pauseIc = $("#player-pause-icon");
-  if (playIc) playIc.hidden = !paused;
-  if (pauseIc) pauseIc.hidden = paused;
+  if (playIc) playIc.toggleAttribute("hidden", !paused);
+  if (pauseIc) pauseIc.toggleAttribute("hidden", paused);
   $$(".tree-file").forEach((row) => {
-    row.classList.toggle("playing", Boolean(STATE.playingPath && row.dataset.path === STATE.playingPath && !paused));
+    const isPlaying = Boolean(STATE.playingPath && row.dataset.path === STATE.playingPath && !paused);
+    row.classList.toggle("playing", isPlaying);
+    const btn = row.querySelector(".tree-play-btn");
+    if (btn) btn.innerHTML = isPlaying ? PAUSE_ICON_SVG : PLAY_ICON_SVG;
   });
   $$(".sc-card").forEach((card) => {
     card.classList.toggle("playing", Boolean(STATE.playingPath && card.dataset.playKey === STATE.playingPath && !paused));
@@ -1313,7 +1588,7 @@ function renderFiles() {
     return;
   }
 
-  container.innerHTML = "";
+  const frag = document.createDocumentFragment();
   filesTreeCache.forEach((group) => {
     let visibleFiles = group.files;
     if (search) {
@@ -1325,16 +1600,19 @@ function renderFiles() {
     }
     if (search && !visibleFiles.length && !group.folder.toLowerCase().includes(search)) return;
 
+    const folderKey = group.folder || "__root__";
+    const open = expandedFolders.has(folderKey) || Boolean(search);
     const folderDiv = document.createElement("div");
-    const open = expandedFolders.has(group.folder || "__root__");
     folderDiv.className = "tree-folder" + (open ? " open" : "");
 
-    const head = document.createElement("button");
+    const head = document.createElement("div");
     head.className = "tree-folder-head";
-    head.type = "button";
+    head.setAttribute("role", "button");
+    head.tabIndex = 0;
+    head.setAttribute("aria-expanded", open ? "true" : "false");
     head.innerHTML = `
       <div class="tree-folder-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
       </div>
       <div class="tree-folder-info">
         <div class="tree-folder-name">${escapeHtml(group.name || "(root)")}</div>
@@ -1344,47 +1622,93 @@ function renderFiles() {
           ${group.folder ? `<span style="opacity:0.5">${escapeHtml(group.folder)}</span>` : ""}
         </div>
       </div>
-      <svg class="tree-folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+      <svg class="tree-folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
       <div class="tree-folder-actions">
-        <button class="icon-btn danger" data-action="delete-folder" data-i18n-title="library.deleteFolder" title="Delete entire folder">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <button type="button" class="icon-btn danger" data-action="delete-folder" data-i18n-title="library.deleteFolder" title="${escapeHtml(t("library.deleteFolder"))}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
     `;
     folderDiv.append(head);
 
-    const body = document.createElement("div");
-    body.className = "tree-folder-body";
-    visibleFiles.forEach((f) => {
-      const row = document.createElement("div");
-      const audio = isAudioFile(f.name);
-      row.className = "tree-file" + (STATE.playingPath === f.path && audioEl && !audioEl.paused ? " playing" : "");
-      row.dataset.path = f.path;
-      const cls = iconCls(f.name);
-      const leadHtml = audio
-        ? `<button type="button" class="tree-play-btn" data-action="play-file" data-file-path="${escapeHtml(f.path)}" data-file-name="${escapeHtml(f.name)}" title="Play preview"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>`
-        : `<div class="tree-file-icon ${cls}">${fileIconSVG(f.name)}</div>`;
-      row.innerHTML = `
-        ${leadHtml}
-        <div class="tree-file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
-        <div class="tree-file-size">${fmtSize(f.size)}</div>
-        <div class="tree-file-meta">${fmtDate(f.modified)}</div>
-        <div class="tree-file-actions">
-          <a class="icon-btn" href="/api/files/${encodeURI(f.path)}" title="Download">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          </a>
-          <button class="icon-btn danger" data-action="delete-file" data-file-path="${escapeHtml(f.path)}" data-file-name="${escapeHtml(f.name)}" title="Delete">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-          </button>
-        </div>
-      `;
-      body.append(row);
-    });
-    folderDiv.append(body);
+    // Lazy rendering: only build file DOM rows when the folder is expanded or filtered
+    if (open) {
+      const body = document.createElement("div");
+      body.className = "tree-folder-body";
+      const showAll = expandedAllFolders.has(folderKey) || visibleFiles.length <= MAX_VISIBLE_FOLDER_ROWS;
+      const slice = showAll ? visibleFiles : visibleFiles.slice(0, MAX_VISIBLE_FOLDER_ROWS);
+
+      slice.forEach((f) => {
+        const row = document.createElement("div");
+        const audio = isAudioFile(f.name);
+        const isPlaying = STATE.playingPath === f.path && audioEl && !audioEl.paused;
+        row.className = "tree-file" + (isPlaying ? " playing" : "");
+        row.dataset.path = f.path;
+        const cls = iconCls(f.name);
+        const leadHtml = audio
+          ? `<button type="button" class="tree-play-btn" data-action="play-file" data-file-path="${escapeHtml(f.path)}" data-file-name="${escapeHtml(f.name)}" title="Play preview">${isPlaying ? PAUSE_ICON_SVG : PLAY_ICON_SVG}</button>`
+          : `<div class="tree-file-icon ${cls}">${fileIconSVG(f.name)}</div>`;
+        row.innerHTML = `
+          ${leadHtml}
+          <div class="tree-file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+          <div class="tree-file-size">${fmtSize(f.size)}</div>
+          <div class="tree-file-meta">${fmtDate(f.modified)}</div>
+          <div class="tree-file-actions">
+            <a class="icon-btn" href="/api/files/${encodeURI(f.path)}" title="Download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </a>
+            <button type="button" class="icon-btn danger" data-action="delete-file" data-file-path="${escapeHtml(f.path)}" data-file-name="${escapeHtml(f.name)}" title="Delete">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+          </div>
+        `;
+        body.append(row);
+      });
+
+      if (!showAll) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "btn btn-ghost btn-sm tree-show-more";
+        moreBtn.textContent = t("library.showMore", { count: visibleFiles.length });
+        moreBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          expandedAllFolders.add(folderKey);
+          renderFiles();
+        });
+        body.append(moreBtn);
+      }
+
+      body.querySelectorAll("[data-action='play-file']").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          playAudioFile(btn.dataset.filePath, btn.dataset.fileName);
+        });
+      });
+      body.querySelectorAll("[data-action='delete-file']").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const fPath = btn.dataset.filePath;
+          const fName = btn.dataset.fileName;
+          if (!await confirmDialog(t("library.confirmDeleteFile", { name: fName }))) return;
+          const res = await fetch(`/api/files/file/${encodeURI(fPath)}`, { method: "DELETE" });
+          if (!res.ok) { toast(t("library.deleteFileFail"), "error"); return; }
+          toast(t("library.deletedFile", { name: fName }));
+          refreshFiles();
+        });
+      });
+      folderDiv.append(body);
+    }
 
     head.addEventListener("click", (e) => {
       if (e.target.closest("[data-action]")) return;
-      toggleFolder(group.folder || "__root__");
+      toggleFolder(folderKey);
+    });
+    head.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        if (e.target.closest("[data-action]")) return;
+        e.preventDefault();
+        toggleFolder(folderKey);
+      }
     });
     head.querySelector("[data-action='delete-folder']").addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -1402,27 +1726,11 @@ function renderFiles() {
       toast(t("library.deletedFolder", { count: data.deleted_files }));
       refreshFiles();
     });
-    body.querySelectorAll("[data-action='play-file']").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        playAudioFile(btn.dataset.filePath, btn.dataset.fileName);
-      });
-    });
-    body.querySelectorAll("[data-action='delete-file']").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const fPath = btn.dataset.filePath;
-        const fName = btn.dataset.fileName;
-        if (!await confirmDialog(t("library.confirmDeleteFile", { name: fName }))) return;
-        const res = await fetch(`/api/files/file/${encodeURI(fPath)}`, { method: "DELETE" });
-        if (!res.ok) { toast(t("library.deleteFileFail"), "error"); return; }
-        toast(t("library.deletedFile", { name: fName }));
-        refreshFiles();
-      });
-    });
 
-    container.append(folderDiv);
+    frag.append(folderDiv);
   });
+  container.innerHTML = "";
+  container.append(frag);
 }
 
 function toggleFolder(key) {
@@ -2389,7 +2697,7 @@ function settingRow(field, value) {
     input = `
       <div style="display:flex;gap:8px;align-items:center;">
         <input type="text" id="${id}" value="${escapeHtml(value ?? "")}" style="flex:1;" placeholder="https://discord.com/api/webhooks/..." />
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-test-webhook" style="white-space:nowrap;border:1px solid var(--border);padding:6px 12px;">
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-test-webhook" style="white-space:nowrap;">
           ${escapeHtml(t("settings.testWebhook"))}
         </button>
       </div>`;
@@ -2425,6 +2733,7 @@ async function refreshSettings() {
   const res = await fetch("/api/settings");
   const data = await res.json();
   SETTINGS_STATE = data.settings;
+  settingsLoaded = true;
   syncDestBanner(SETTINGS_STATE.download_path);
   syncQueueQualityFromSettings();
   highlightActiveProfile();
@@ -2555,10 +2864,7 @@ async function refreshSettings() {
     const advGrid = document.createElement("div");
     advGrid.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;margin-top:16px;";
     advancedKeys.forEach((f) => {
-      const wrap = document.createElement("div");
-      wrap.className = `setting ${f.type === "text" || f.type === "select" ? "full" : ""}`;
-      wrap.appendChild(settingRow(f, SETTINGS_STATE[f.key]));
-      advGrid.appendChild(wrap);
+      advGrid.appendChild(settingRow(f, SETTINGS_STATE[f.key]));
     });
     adv.appendChild(advGrid);
     form.appendChild(adv);
@@ -3134,11 +3440,12 @@ if (!("focusGroup" in HTMLElement.prototype)) {
 // ---------- Init ----------
 
 loadThemes();
-setInputMode(STATE.inputMode);
-switchTab(STATE.currentTab);
+const initialRoute = parseRoute(window.location.pathname);
+setInputMode(initialRoute.mode || "url", { push: false, focus: false });
+switchTab(initialRoute.tab, { push: false });
 refreshAuth();
 refreshPcFolder();
 refreshSettings();
-refreshFiles();
+if (initialRoute.tab === "files") refreshFiles();
 LocalFolder.restore().then(() => renderLocalFolderStatus());
 renderLocalFolderStatus();

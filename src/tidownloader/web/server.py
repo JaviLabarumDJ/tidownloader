@@ -46,11 +46,11 @@ from .queue import Job, JobQueue, Worker
 LOG = logging.getLogger("tidownloader.web")
 
 THEMES = [
-    {"id": "dark-cyan",   "name": "Dark Cyan",    "swatch": "#00d4c5", "mode": "dark"},
-    {"id": "dark-magenta","name": "Dark Magenta", "swatch": "#f472b6", "mode": "dark"},
-    {"id": "light-cyan",  "name": "Light Cyan",   "swatch": "#0891b2", "mode": "light"},
-    {"id": "light-violet","name": "Light Violet", "swatch": "#7c3aed", "mode": "light"},
-    {"id": "light-mint",  "name": "Light Mint",   "swatch": "#10b981", "mode": "light"},
+    {"id": "dark-cyan",    "name": "Graphite Vermilion", "swatch": "#ff4d1c", "mode": "dark"},
+    {"id": "dark-magenta", "name": "Obsidian Volt",      "swatch": "#c8ff2e", "mode": "dark"},
+    {"id": "light-cyan",   "name": "Studio Paper",       "swatch": "#d93a12", "mode": "light"},
+    {"id": "light-violet", "name": "Gallery Cobalt",     "swatch": "#1d4ed8", "mode": "light"},
+    {"id": "light-mint",   "name": "Stone Moss",         "swatch": "#15803d", "mode": "light"},
 ]
 
 
@@ -119,7 +119,13 @@ def create_app(
     )
 
     @app.get("/")
-    def index() -> str:
+    @app.get("/downloads")
+    @app.get("/downloads/<mode>")
+    @app.get("/library")
+    @app.get("/settings")
+    def index(mode: str | None = None) -> str:
+        if mode is not None and mode not in {"url", "search", "tracklist", "mashups", "soundcloud"}:
+            abort(404)
         return render_template(
             "index.html",
             version=__version__,

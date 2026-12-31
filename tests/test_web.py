@@ -509,3 +509,28 @@ def test_webhook_test_endpoint(client):
         res = client.post("/api/webhook/test")
         assert res.status_code == 200
         assert res.get_json()["ok"] is True
+
+
+def test_spa_routes_and_mode_order(client):
+    for path in (
+        "/",
+        "/downloads",
+        "/downloads/url",
+        "/downloads/search",
+        "/downloads/tracklist",
+        "/downloads/mashups",
+        "/downloads/soundcloud",
+        "/library",
+        "/settings",
+    ):
+        res = client.get(path)
+        assert res.status_code == 200, path
+
+    assert client.get("/downloads/nonexistent").status_code == 404
+
+    html = client.get("/").get_data(as_text=True)
+    i_url = html.index('data-mode="url"')
+    i_search = html.index('data-mode="search"')
+    i_tl = html.index('data-mode="tracklist"')
+    i_sc = html.index('data-mode="soundcloud"')
+    assert i_url < i_search < i_tl < i_sc
